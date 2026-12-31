@@ -66,7 +66,7 @@ class GraphBuilderService:
     
     def __init__(self, api_key: Optional[str] = None):
         self.api_key = api_key or Config.ZEP_API_KEY
-        if not self.api_key:
+        if not self.api_key and Config.GRAPH_STORE != "local":
             raise ValueError("ZEP_API_KEY 未配置")
         
         self.client = get_zep_client(self.api_key)
@@ -312,6 +312,10 @@ class GraphBuilderService:
     
     def set_ontology(self, graph_id: str, ontology: Dict[str, Any]):
         """设置图谱本体（公开方法）"""
+        if Config.GRAPH_STORE == "local":
+            self.client.store.set_ontology(graph_id, ontology)
+            return
+
         import warnings
         from typing import Optional
         from pydantic import Field
@@ -553,7 +557,7 @@ class GraphBuilderService:
             )
             if getattr(summary, "status", None) in {None, "draft"}:
                 raise RuntimeError(
-                    f"Zep batch {batch_id} processing is unconfirmed"
+                    f"Zep batch {batch_id} processing is unconfirmed: {getattr(error, 'body', None) or error}"
                 ) from error
 
         return BatchSubmission(

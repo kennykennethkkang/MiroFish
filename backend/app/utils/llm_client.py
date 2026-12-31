@@ -6,6 +6,7 @@ LLM客户端封装
 import json
 import logging
 import re
+import time
 from typing import Optional, Dict, Any, List
 from openai import OpenAI
 
@@ -64,6 +65,23 @@ def _is_response_format_unsupported(error: Exception) -> bool:
     )
 
 
+RATE_LIMIT_WAITS = 3
+
+
+def _retry_delay(error: Exception) -> Optional[int]:
+    """Seconds a Gemini 429 asks us to wait, or None when waiting will not help."""
+
+    if getattr(error, "status_code", None) != 429:
+        return None
+    body = str(getattr(error, "body", None))
+    # two digits: the per-minute quota never asks for more, a longer wait would hang the caller
+    match = re.search(r"'retryDelay': '(\d{1,2})(?:\.\d+)?s'", body)
+    # a spent daily quota is not back within three waits
+    if not match or "PerDay" in body:
+        return None
+    return int(match[1]) + 1
+
+
 def _clean_chat_text(content: str) -> str:
     """Remove common reasoning wrappers and an outer Markdown JSON fence."""
 
@@ -119,14 +137,24 @@ class LLMClient:
     ) -> Any:
         """Send one raw Chat Completions request through the compatibility layer."""
 
-        return create_chat_completion(
-            self.client,
-            model=self.model,
-            messages=messages,
-            temperature=temperature,
-            max_tokens=max_tokens,
-            response_format=response_format,
-        )
+        waits = 0
+        while True:
+            try:
+                return create_chat_completion(
+                    self.client,
+                    model=self.model,
+                    messages=messages,
+                    temperature=temperature,
+                    max_tokens=max_tokens,
+                    response_format=response_format,
+                )
+            except Exception as error:
+                delay = _retry_delay(error)
+                if delay is None or waits >= RATE_LIMIT_WAITS:
+                    raise
+                waits += 1
+                logger.warning("LLM rate limit; waiting %s s (%s of %s)", delay, waits, RATE_LIMIT_WAITS)
+                time.sleep(delay)
     
     def chat(
         self,

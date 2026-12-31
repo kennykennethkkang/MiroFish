@@ -257,3 +257,48 @@ def test_chat_json_reports_missing_choices_without_retrying_forever():
         )
 
     assert len(sequence.calls) == 2
+
+
+def _gemini_429(delay="17s", quota="GenerateRequestsPerMinutePerProjectPerModel-FreeTier"):
+    error = ProviderError(status_code=429, body={"error": {"message": "quota"}})
+    error.body = [{"error": {"code": 429, "details": [
+        {"violations": [{"quotaId": quota, "quotaValue": "15"}]},
+        {"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": delay},
+    ]}}]
+    return error
+
+
+@pytest.fixture
+def slept(monkeypatch):
+    waits = []
+    monkeypatch.setattr("time.sleep", waits.append)
+    return waits
+
+
+def test_gemini_rate_limit_waits_out_the_retry_delay(slept):
+    sequence = CompletionSequence(_gemini_429("17s"), _gemini_429("5.5s"), _response("done"))
+
+    assert _client_for(sequence).chat([{"role": "user", "content": "hi"}]) == "done"
+    assert slept == [18, 6]
+
+
+def test_gemini_rate_limit_gives_up_after_three_waits(slept):
+    sequence = CompletionSequence(*[_gemini_429() for _ in range(4)])
+
+    with pytest.raises(ProviderError):
+        _client_for(sequence).chat([{"role": "user", "content": "hi"}])
+    assert len(slept) == 3
+
+
+@pytest.mark.parametrize("error", [
+    _gemini_429(quota="GenerateRequestsPerDayPerProjectPerModel-FreeTier"),
+    _gemini_429("3600s"),
+    ProviderError(status_code=429, body={"error": {"message": "Rate limit exceeded"}}),
+    ProviderError(status_code=503, body={"error": {"message": "overloaded"}}),
+])
+def test_other_provider_errors_are_not_waited_on(slept, error):
+    sequence = CompletionSequence(error)
+
+    with pytest.raises(ProviderError):
+        _client_for(sequence).chat([{"role": "user", "content": "hi"}])
+    assert slept == []

@@ -198,6 +198,21 @@ class SimulationParameters:
         return json.dumps(self.to_dict(), ensure_ascii=False, indent=indent)
 
 
+
+def _hour_list(hours, default):
+    # local models answer [start, end] where the runner wants every hour
+    if not isinstance(hours, list) or not hours:
+        return default
+    if len(hours) == 2 and all(isinstance(h, int) for h in hours) and hours[1] - hours[0] > 1:
+        return list(range(hours[0], hours[1] + 1))
+    return hours
+
+
+def _off_peak_only(off_peak, work, peak):
+    # the runner checks off-peak before work hours, so an overlap mutes the whole workday
+    return [h for h in off_peak if h not in work and h not in peak]
+
+
 class SimulationConfigGenerator:
     """
     模拟配置智能生成器
@@ -630,17 +645,19 @@ class SimulationConfigGenerator:
             agents_per_hour_min = max(1, agents_per_hour_max // 2)
             logger.warning(f"agents_per_hour_min >= max，已修正为 {agents_per_hour_min}")
         
+        peak_hours = _hour_list(result.get("peak_hours"), [19, 20, 21, 22])
+        work_hours = _hour_list(result.get("work_hours"), list(range(9, 19)))
         return TimeSimulationConfig(
             total_simulation_hours=result.get("total_simulation_hours", 72),
             minutes_per_round=result.get("minutes_per_round", 60),  # 默认每轮1小时
             agents_per_hour_min=agents_per_hour_min,
             agents_per_hour_max=agents_per_hour_max,
-            peak_hours=result.get("peak_hours", [19, 20, 21, 22]),
-            off_peak_hours=result.get("off_peak_hours", [0, 1, 2, 3, 4, 5]),
+            peak_hours=peak_hours,
+            off_peak_hours=_off_peak_only(_hour_list(result.get("off_peak_hours"), [0, 1, 2, 3, 4, 5]), work_hours, peak_hours),
             off_peak_activity_multiplier=0.05,  # 凌晨几乎无人
             morning_hours=result.get("morning_hours", [6, 7, 8]),
             morning_activity_multiplier=0.4,
-            work_hours=result.get("work_hours", list(range(9, 19))),
+            work_hours=work_hours,
             work_activity_multiplier=0.7,
             peak_activity_multiplier=1.5
         )
@@ -896,7 +913,7 @@ class SimulationConfigGenerator:
                 activity_level=cfg.get("activity_level", 0.5),
                 posts_per_hour=cfg.get("posts_per_hour", 0.5),
                 comments_per_hour=cfg.get("comments_per_hour", 1.0),
-                active_hours=cfg.get("active_hours", list(range(9, 23))),
+                active_hours=_hour_list(cfg.get("active_hours"), list(range(9, 23))),
                 response_delay_min=cfg.get("response_delay_min", 5),
                 response_delay_max=cfg.get("response_delay_max", 60),
                 sentiment_bias=cfg.get("sentiment_bias", 0.0),
